@@ -23,6 +23,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -241,6 +242,7 @@ def glm_env(stub_env, tmp_path):
         "\x23!/usr/bin/env python3\n"
         "import json, os, sys\n"
         f"open({str(sandbox_record)!r}, 'w').write(json.dumps(sys.argv))\n"
+        f"open({str(sandbox_record) + '.cwd'!r}, 'w').write(os.getcwd())\n"
         "os.execvp(sys.argv[3], sys.argv[3:])\n"
     )
     sandbox.chmod(0o755)
@@ -870,6 +872,52 @@ def test_f3_glm_allows_cwd_under_citizens_home(glm_env, tmp_path):
     assert sandbox_record.is_file(), "sandbox stub was not invoked"
     profile = json.loads(sandbox_record.read_text())[2]
     assert f'(allow file-read* (subpath "{cwd}"))' in profile
+
+
+def _glm_cwd_run(glm_env, tmp_path, cwd):
+    env, _ = glm_env({"ZAI_API_KEY": "zai-test-key-123"})
+    cwd.mkdir(parents=True)
+    res = _run(GLM_BIN, [], env, cwd=cwd)
+    record = tmp_path / "sandbox.invoked.json"
+    ran_in = Path(str(record) + ".cwd").read_text()
+    return res, json.loads(record.read_text())[2], ran_in
+
+
+def test_n1_glm_fenced_cwd_runs_from_private_tmp_dir(glm_env, tmp_path):
+    cwd = tmp_path / "client-one" / "sub"
+    res, _, ran_in = _glm_cwd_run(glm_env, tmp_path, cwd)
+    try:
+        assert res.returncode == 0, res.stderr
+        assert os.path.realpath(ran_in).startswith("/private/tmp/trinity-glm-cwd.")
+        assert "trinity-glm: cwd is fenced; running from " in res.stderr
+    finally:
+        shutil.rmtree(ran_in, ignore_errors=True)
+
+
+def test_n2_glm_unfenced_cwd_is_unchanged(glm_env, tmp_path):
+    cwd = tmp_path / "work" / "sub"
+    res, _, ran_in = _glm_cwd_run(glm_env, tmp_path, cwd)
+    assert res.returncode == 0, res.stderr
+    assert os.path.realpath(ran_in) == str(cwd.resolve())
+    assert "cwd is fenced" not in res.stderr
+
+
+def test_n3_glm_prefix_only_match_is_not_fenced(glm_env, tmp_path):
+    cwd = tmp_path / "client-one-b"
+    res, _, ran_in = _glm_cwd_run(glm_env, tmp_path, cwd)
+    assert res.returncode == 0, res.stderr
+    assert os.path.realpath(ran_in) == str(cwd.resolve())
+    assert "cwd is fenced" not in res.stderr
+
+
+def test_n4_glm_profile_identical_with_and_without_cwd_switch(glm_env, tmp_path):
+    res, fenced_profile, ran_in = _glm_cwd_run(
+        glm_env, tmp_path, tmp_path / "client-one" / "sub"
+    )
+    shutil.rmtree(ran_in, ignore_errors=True)
+    assert res.returncode == 0, res.stderr
+    _, plain_profile, _ = _glm_cwd_run(glm_env, tmp_path, tmp_path / "work")
+    assert fenced_profile == plain_profile
 
 
 def test_f4_glm_refuses_too_broad_cwd(glm_env, tmp_path):

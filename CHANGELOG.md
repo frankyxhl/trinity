@@ -6,6 +6,7 @@
 - Add a Codex Responses wrapper for `MiniMax-M3` with API-key loading, resume support, and Codex session paths.
 
 ### Changed
+- `glm` now runs the sandboxed CLI from a fresh `/private/tmp/trinity-glm-cwd.*` directory, with a stderr note, when the caller's physical working directory is inside a fenced path, instead of failing with `EPERM` on the current directory. The sandbox profile is unchanged.
 - `glm` now grants `Read,Grep,Glob,Edit,Write,Bash` with `--allowedTools` and adds a write fence to the sandbox profile, denying `~/.secrets`, `~/.ssh`, `~/.config/gh`, `~/.claude`, `~/.codex`, `~/.citizens`, `~/.pfc-state` and the deny-list paths while allowing the permitted working directory. The fence also denies `file-write-unlink` on every ancestor directory of those paths, so a parent cannot be renamed or removed to move fenced content elsewhere. Deny-list lines are either a bare absolute path, which may contain one space, or `<station> <absolute path>`, whose path field is fenced and may not contain a space; any other line, including a non-absolute path, a bare path with a trailing space, or a line with three or more fields, is refused before the sandbox starts.
 - `minimax` wrapper now sets `CODEX_PROVIDER_ROUTED=1` in codex's environment, overriding any caller value, so the station's codex router knows the provider was already chosen.
 - `glm` now keeps the exact bytes of the physical working directory, including trailing newlines, so a control-character check refuses a cwd whose name ends in a newline instead of letting it resolve to a sibling path.

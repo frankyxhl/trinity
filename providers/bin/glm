@@ -209,4 +209,23 @@ set -- "$PROFILE" "$@"
 set -- -p "$@"
 set -- "$SBX" "$@"
 
+cwd_is_fenced() {
+    for f in "${HOME}/.secrets" "${HOME}/.ssh" "${HOME}/.config/gh" "${HOME}/.claude" "${HOME}/.codex"; do
+        case "$CWD" in "$f"|"$f"/*) return 0 ;; esac
+    done
+    while IFS= read -r line || [ -n "$line" ]; do
+        case "$line" in ''|'#'*) continue ;; esac
+        parse_deny_path "$line"
+        case "$CWD" in "$PARSED"|"$PARSED"/*) return 0 ;; esac
+    done < "$DENY_LIST"
+    return 1
+}
+
+if cwd_is_fenced; then
+    # ponytail: temp dirs are left for the OS tmp cleaner
+    NEUTRAL_CWD="$(mktemp -d /private/tmp/trinity-glm-cwd.XXXXXX)"
+    echo "trinity-glm: cwd is fenced; running from ${NEUTRAL_CWD}" >&2
+    cd "$NEUTRAL_CWD"
+fi
+
 exec "$@"

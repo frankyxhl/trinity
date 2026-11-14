@@ -96,3 +96,4 @@ Passed by Claude in the prompt. Format:
 - For resume: `run_glm -r <session_id> -p "<prompt>"`
 - Always read responses from the session JSONL file, never from stdout
 - GLM thinking can be slow — prefer the longer 600000ms timeout for complex tasks
+- If the caller's cwd is inside a fenced path (e.g. a client-data dir), the wrapper runs the CLI from a fresh `/private/tmp/trinity-glm-cwd.*` dir and prints a stderr note; the fence is unchanged.
