@@ -159,10 +159,11 @@ if ! RUN=$(mktemp -d "${GLM_HOME}/runs/run.XXXXXX" 2>&1); then
     echo "trinity-glm: cannot create run dir under ${GLM_HOME}/runs" >&2
     exit 1
 fi
-if ! RUN=$(cd "${RUN}" && pwd -P); then
+if ! _r=$(cd "${RUN}" 2>&1 && pwd -P); then
     echo "trinity-glm: cannot resolve run dir" >&2
     exit 1
 fi
+RUN="${_r}"
 if ! _e=$(mkdir "${RUN}/tmp" 2>&1); then
     echo "trinity-glm: cannot create run dir tmp" >&2
     exit 1
@@ -229,7 +230,7 @@ else
         echo "trinity-glm: cannot create run dir cwd" >&2
         exit 1
     fi
-    if ! cd "${RUN}/cwd"; then
+    if ! cd "${RUN}/cwd" 2>"${RUN}/cd.err"; then
         echo "trinity-glm: cannot enter run dir cwd" >&2
         exit 1
     fi

@@ -1080,6 +1080,7 @@ def test_x6_glm_cwd_outside_work_roots_runs_from_run_dir(glm_env, tmp_path):
         assert ran_in.endswith("/cwd")
         assert "cwd is fenced; running from " in res.stderr
         profile = json.loads(sandbox_record.read_text())[2]
+        assert "(deny file-write* (require-not" in profile
         rule = _default_write_rule(profile)
         assert f'(subpath "{os.path.realpath(ran_in)}")' in rule
         assert f'(subpath "{cwd}")' not in rule
