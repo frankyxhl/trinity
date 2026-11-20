@@ -972,7 +972,11 @@ def test_symlinked_project_dir_uses_literal_path(tmp_path, monkeypatch):
     # resolver under test uses `os.path.abspath` (no symlink follow), so
     # match that here.
     transcript = (
-        fake_home / ".trinity-glm" / "projects" / _claude_slug(link_dir) / f"{sid}.jsonl"
+        fake_home
+        / ".trinity-glm"
+        / "projects"
+        / _claude_slug(link_dir)
+        / f"{sid}.jsonl"
     )
     transcript.parent.mkdir(parents=True, exist_ok=True)
     transcript.write_text("")
