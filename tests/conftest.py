@@ -28,8 +28,11 @@ top). So accidental imports of sitecustomize stay harmless.
 """
 
 import os
+import signal
 import sys
 from pathlib import Path
+
+import pytest
 
 _TESTS_DIR = Path(__file__).parent.resolve()
 
@@ -44,3 +47,13 @@ if os.environ.get("COVERAGE_PROCESS_START"):
     _path_parts = _existing_path.split(os.pathsep) if _existing_path else []
     if _interpreter_dir not in _path_parts:
         os.environ["PATH"] = os.pathsep.join([_interpreter_dir, *_path_parts])
+
+
+@pytest.fixture(autouse=True)
+def _restore_default_sigint():
+    previous = signal.getsignal(signal.SIGINT)
+    if previous is signal.SIG_IGN:
+        signal.signal(signal.SIGINT, signal.default_int_handler)
+    yield
+    if previous is signal.SIG_IGN:
+        signal.signal(signal.SIGINT, previous)
