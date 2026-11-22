@@ -189,7 +189,7 @@ def test_glm_happy_path(tmp_path, capsys):
 
     fake_home = Path(os.environ["HOME"])
     transcript = (
-        fake_home / ".claude-glm" / "projects" / _claude_slug(project) / f"{sid}.jsonl"
+        fake_home / ".trinity-glm" / "projects" / _claude_slug(project) / f"{sid}.jsonl"
     )
     transcript.parent.mkdir(parents=True, exist_ok=True)
     transcript.write_text("")
@@ -344,7 +344,7 @@ def test_claude_project_slug_matches_2_1_220_fixtures(project_dir, expected_slug
         ("claude-code", ".claude-trinity-claude-code"),
         ("deepseek:hbp-smoke", ".claude-deepseek"),
         ("openrouter", ".claude-openrouter"),
-        ("glm", ".claude-glm"),
+        ("glm", ".trinity-glm"),
     ],
 )
 def test_claude_family_resolves_canonical_slug(
@@ -388,7 +388,7 @@ def test_glm_claude_slug_replaces_underscore(provider, monkeypatch, capsys):
 
     transcript = (
         Path(os.environ["HOME"])
-        / ".claude-glm"
+        / ".trinity-glm"
         / "projects"
         / "-Users-frank-Projects-droid-project"
         / f"{session_id}.jsonl"
@@ -546,7 +546,7 @@ def test_lookup_key_normalization_at_resolver_level(
 
     fake_home = Path(os.environ["HOME"])
     transcript = (
-        fake_home / ".claude-glm" / "projects" / _claude_slug(project) / f"{sid}.jsonl"
+        fake_home / ".trinity-glm" / "projects" / _claude_slug(project) / f"{sid}.jsonl"
     )
     transcript.parent.mkdir(parents=True, exist_ok=True)
     transcript.write_text("")
@@ -580,7 +580,7 @@ def test_codex_wrapper_normalizes_default_suffix(tmp_path, monkeypatch, capsys):
 
     fake_home = Path(os.environ["HOME"])
     transcript = (
-        fake_home / ".claude-glm" / "projects" / _claude_slug(project) / f"{sid}.jsonl"
+        fake_home / ".trinity-glm" / "projects" / _claude_slug(project) / f"{sid}.jsonl"
     )
     transcript.parent.mkdir(parents=True, exist_ok=True)
     transcript.write_text("")
@@ -693,7 +693,7 @@ def test_codex_wrapper_package_import_resolves_session_path(tmp_path, capsys):
 
     fake_home = Path(os.environ["HOME"])
     transcript = (
-        fake_home / ".claude-glm" / "projects" / _claude_slug(project) / f"{sid}.jsonl"
+        fake_home / ".trinity-glm" / "projects" / _claude_slug(project) / f"{sid}.jsonl"
     )
     transcript.parent.mkdir(parents=True, exist_ok=True)
     transcript.write_text("")
@@ -730,7 +730,7 @@ def test_path_only_contract_no_jsonl_read(tmp_path, capsys):
 
     fake_home = Path(os.environ["HOME"])
     transcript = (
-        fake_home / ".claude-glm" / "projects" / _claude_slug(project) / f"{sid}.jsonl"
+        fake_home / ".trinity-glm" / "projects" / _claude_slug(project) / f"{sid}.jsonl"
     )
     transcript.parent.mkdir(parents=True, exist_ok=True)
     transcript.write_text("")
@@ -804,7 +804,7 @@ def test_non_git_project_dir_resolves(tmp_path, monkeypatch):
 
     transcript = (
         fake_home
-        / ".claude-glm"
+        / ".trinity-glm"
         / "projects"
         / _claude_slug(non_git_proj)
         / f"{sid}.jsonl"
@@ -902,7 +902,7 @@ def test_nested_cwd_inside_git_repo_uses_literal_dir(tmp_path, monkeypatch):
 
     # Pre-create transcript at nested-dir-encoded path
     transcript = (
-        fake_home / ".claude-glm" / "projects" / _claude_slug(nested) / f"{sid}.jsonl"
+        fake_home / ".trinity-glm" / "projects" / _claude_slug(nested) / f"{sid}.jsonl"
     )
     transcript.parent.mkdir(parents=True, exist_ok=True)
     transcript.write_text("")
@@ -972,7 +972,11 @@ def test_symlinked_project_dir_uses_literal_path(tmp_path, monkeypatch):
     # resolver under test uses `os.path.abspath` (no symlink follow), so
     # match that here.
     transcript = (
-        fake_home / ".claude-glm" / "projects" / _claude_slug(link_dir) / f"{sid}.jsonl"
+        fake_home
+        / ".trinity-glm"
+        / "projects"
+        / _claude_slug(link_dir)
+        / f"{sid}.jsonl"
     )
     transcript.parent.mkdir(parents=True, exist_ok=True)
     transcript.write_text("")

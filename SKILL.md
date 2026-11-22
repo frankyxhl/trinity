@@ -66,7 +66,7 @@ The command reads `<project>/.claude/trinity.json`, looks up the pointer for the
 
 | Provider | Transcript root |
 |----------|-----------------|
-| `glm` | `~/.claude-glm/projects/<PROJECT_SLUG>/<session-id>.jsonl` |
+| `glm` | `~/.trinity-glm/projects/<PROJECT_SLUG>/<session-id>.jsonl` |
 | `codex`, `minimax` | `~/.codex/sessions/<YYYY>/<MM>/<DD>/...<session-id>.jsonl` (index-first via `~/.codex/session_index.jsonl`; broad-glob fallback) |
 | `claude-code` | `~/.claude-trinity-claude-code/projects/<PROJECT_SLUG>/<session-id>.jsonl` |
 | `deepseek` | `~/.claude-deepseek/projects/<PROJECT_SLUG>/<session-id>.jsonl` |
