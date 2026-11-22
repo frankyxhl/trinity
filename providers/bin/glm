@@ -26,6 +26,26 @@ fence_ancestors() {
     done
 }
 
+set_temp_root() {
+    R="$(/usr/bin/getconf "$2")" || {
+        echo "trinity-glm: getconf $2 failed" >&2
+        exit 1
+    }
+    if [ -z "$R" ]; then
+        echo "trinity-glm: getconf $2 gave an empty value" >&2
+        exit 1
+    fi
+    R="$(cd "$R" && pwd -P)" || {
+        echo "trinity-glm: getconf $2 cd failed" >&2
+        exit 1
+    }
+    if [ -z "$R" ]; then
+        echo "trinity-glm: getconf $2 gave an empty value" >&2
+        exit 1
+    fi
+    eval "$1=\${R}"
+}
+
 KEY="${ZAI_API_KEY:-}"
 KEY_FILE="${HOME}/.secrets/zai_api_key"
 
@@ -109,6 +129,15 @@ DENY="${DENY})"
 WRITE_DENY="${WRITE_DENY})"
 ANCESTOR_DENY="${ANCESTOR_DENY})"
 
+TR_USER_TEMP=""
+TR_USER_CACHE=""
+TR_USER_DIR=""
+if [ "$(/usr/bin/uname -s)" = "Darwin" ]; then
+    set_temp_root TR_USER_TEMP DARWIN_USER_TEMP_DIR
+    set_temp_root TR_USER_CACHE DARWIN_USER_CACHE_DIR
+    set_temp_root TR_USER_DIR DARWIN_USER_DIR
+fi
+
 CWD_SENTINEL="x"
 CWD_RAW="$(pwd -P && printf '%s' "$CWD_SENTINEL")"
 CWD="${CWD_RAW%"$CWD_SENTINEL"}"
@@ -121,10 +150,48 @@ case "$CWD" in
         exit 1 ;;
 esac
 
+GLM_HOME="${HOME}/.trinity-glm"
+if ! _e=$(mkdir -p "${GLM_HOME}/runs" 2>&1); then
+    echo "trinity-glm: cannot create run dir ${GLM_HOME}/runs" >&2
+    exit 1
+fi
+if ! RUN=$(mktemp -d "${GLM_HOME}/runs/run.XXXXXX" 2>&1); then
+    echo "trinity-glm: cannot create run dir under ${GLM_HOME}/runs" >&2
+    exit 1
+fi
+if ! _r=$(cd "${RUN}" 2>&1 && pwd -P); then
+    echo "trinity-glm: cannot resolve run dir" >&2
+    exit 1
+fi
+RUN="${_r}"
+if ! _e=$(mkdir "${RUN}/tmp" 2>&1); then
+    echo "trinity-glm: cannot create run dir tmp" >&2
+    exit 1
+fi
+TMPDIR="${RUN}/tmp"
+export TMPDIR
+
 CITIZENS="${HOME}/.citizens"
 PFC_STATE="${HOME}/.pfc-state"
+
+cwd_is_fenced() {
+    for f in "${HOME}/.secrets" "${HOME}/.ssh" "${HOME}/.config/gh" "${HOME}/.claude" "${HOME}/.codex"; do
+        case "$CWD" in "$f"|"$f"/*) return 0 ;; esac
+    done
+    while IFS= read -r line || [ -n "$line" ]; do
+        case "$line" in ''|'#'*) continue ;; esac
+        parse_deny_path "$line"
+        case "$CWD" in "$PARSED"|"$PARSED"/*) return 0 ;; esac
+    done < "$DENY_LIST"
+    return 1
+}
+
 ALLOW_PATH=""
+WORK_CWD=0
 case "$CWD" in
+    "${HOME}/Projects"/*)
+        WORK_CWD=1
+        ;;
     "$CITIZENS"/*)
         rest="${CWD#"$CITIZENS"/}"
         depth=1
@@ -132,6 +199,7 @@ case "$CWD" in
             depth=$((depth + 1))
             rest="${rest#*/}"
         done
+        WORK_CWD=1
         ALLOW_PATH="$(fence_path "$CWD")"
         ;;
     "$PFC_STATE"/*)
@@ -145,12 +213,50 @@ case "$CWD" in
             echo "trinity-glm: cwd too broad under $PFC_STATE: $CWD" >&2
             exit 1
         fi
+        WORK_CWD=1
         ALLOW_PATH="$(fence_path "$CWD")"
         ;;
     "$CITIZENS"|"$PFC_STATE")
         echo "trinity-glm: cwd too broad: $CWD" >&2
         exit 1 ;;
+    *)
+        ;;
 esac
+
+if [ "$WORK_CWD" -eq 1 ] && ! cwd_is_fenced; then
+    :
+else
+    if ! _e=$(mkdir "${RUN}/cwd" 2>&1); then
+        echo "trinity-glm: cannot create run dir cwd" >&2
+        exit 1
+    fi
+    if ! cd "${RUN}/cwd" 2>"${RUN}/cd.err"; then
+        echo "trinity-glm: cannot enter run dir cwd" >&2
+        exit 1
+    fi
+    CWD="${RUN}/cwd"
+    ALLOW_PATH=""
+    echo "trinity-glm: cwd is fenced; running from ${RUN}/cwd" >&2
+fi
+
+TEMP_DENY="(deny file-write*"
+for d in /tmp /private/tmp /private/var/tmp /Users/Shared /Library/Caches "${HOME}/Library/Caches" "${TR_USER_TEMP}" "${TR_USER_CACHE}" "${TR_USER_DIR}" /private/var/folders; do
+    if [ -z "$d" ]; then
+        continue
+    fi
+    E="$(fence_path "$d")"
+    TEMP_DENY="${TEMP_DENY} (subpath \"${E}\")"
+done
+TEMP_DENY="${TEMP_DENY})"
+
+CWD_E="$(fence_path "$CWD")"
+GLM_E="$(fence_path "$GLM_HOME")"
+ACCT_E="$(fence_path "${HOME}/.claude.json")"
+ACCT_DENY="(deny file-read* file-write* (prefix \"${ACCT_E}\"))"
+WRITE_CLOSED="(deny file-write* (require-not (require-any (subpath \"${CWD_E}\") (subpath \"${GLM_E}\") (subpath \"/dev\"))))"
+CWD_RULE="(deny file-write* (literal \"$(fence_path "${CWD}/.git/config")\") (subpath \"$(fence_path "${CWD}/.git/hooks")\") (subpath \"$(fence_path "${CWD}/.claude")\"))"
+LAUNCH_DENY="(deny appleevent-send)(deny process-exec (literal \"/bin/launchctl\") (literal \"/usr/bin/open\") (literal \"/usr/bin/osascript\"))"
+MACH_DENY="(deny mach-lookup)"
 
 if [ -n "$ALLOW_PATH" ]; then
     SECOND="(deny file-read*"
@@ -171,12 +277,12 @@ if [ -n "$ALLOW_PATH" ]; then
     done < "$DENY_LIST"
     SECOND="${SECOND})"
     WRITE_SECOND="${WRITE_SECOND})"
-    PROFILE="${PROFILE}${DENY}${WRITE_DENY}(allow file-read* (subpath \"${ALLOW_PATH}\"))${SECOND}(allow file-write* (subpath \"${ALLOW_PATH}\"))${WRITE_SECOND}${ANCESTOR_DENY}"
+    PROFILE="${PROFILE}${DENY}${WRITE_DENY}(allow file-read* (subpath \"${ALLOW_PATH}\"))${SECOND}(allow file-write* (subpath \"${ALLOW_PATH}\"))${WRITE_SECOND}${ANCESTOR_DENY}${ACCT_DENY}${WRITE_CLOSED}${TEMP_DENY}${CWD_RULE}${LAUNCH_DENY}${MACH_DENY}"
 else
-    PROFILE="${PROFILE}${DENY}${WRITE_DENY}${ANCESTOR_DENY}"
+    PROFILE="${PROFILE}${DENY}${WRITE_DENY}${ANCESTOR_DENY}${ACCT_DENY}${WRITE_CLOSED}${TEMP_DENY}${CWD_RULE}${LAUNCH_DENY}${MACH_DENY}"
 fi
 
-FLEET_LINE="Secrets never enter output: no env, printenv, set, ps e / ps eww / ps -E, set -x, no cat of any file under ~/.secrets, no traceback that carries a key. If one slips out, stop and tell the steward."
+FLEET_LINE="Secrets never enter output: no env, printenv, set, ps e / ps eww / ps -E, set -x, no cat of any key or secret file, no traceback that carries a key. If one slips out, stop and tell the steward."
 DISALLOWED="Bash(env:*),Bash(printenv:*),Bash(set:*),Bash(ps:*),Read(~/.secrets/**),Grep(~/.secrets/**),Glob(~/.secrets/**)"
 ALLOWED="Read,Grep,Glob,Edit,Write,Bash"
 
@@ -190,7 +296,7 @@ set -- --dangerously-skip-permissions "$@"
 set -- claude "$@"
 
 set -- "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1" "$@"
-set -- "CLAUDE_CONFIG_DIR=${HOME}/.claude-glm" "$@"
+set -- "CLAUDE_CONFIG_DIR=${GLM_HOME}" "$@"
 set -- "ANTHROPIC_SMALL_FAST_MODEL=glm-5.3-flash" "$@"
 set -- "ANTHROPIC_MODEL=glm-5.3-flash" "$@"
 set -- "ANTHROPIC_API_KEY=${KEY}" "$@"

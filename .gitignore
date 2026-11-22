@@ -16,3 +16,4 @@ dist/
 .omx/
 .worktrees/
 tmp/
+.pytest-sbx/

@@ -25,6 +25,7 @@ import re
 import shlex
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -49,6 +50,7 @@ CAPTURED_ENV_KEYS = (
     "CLAUDE_CODE_SUBPROCESS_ENV_SCRUB",
     "TRINITY_DISABLE_DISPATCH",
     "TOKEN",
+    "TMPDIR",
 )
 
 # Fake fleet tokens used by the claude-code account tests (D2596-FIX3). Never
@@ -59,6 +61,19 @@ FLEET_TOKEN_C = "fake-token-acct-c-789"
 
 
 # --- fixtures ---
+
+
+@pytest.fixture
+def tmp_path(request):
+    SBX_ROOT = Path(__file__).resolve().parent.parent / ".pytest-sbx"
+    SBX_ROOT.mkdir(exist_ok=True)
+    name = "".join(
+        c
+        if ("A" <= c <= "Z" or "a" <= c <= "z" or "0" <= c <= "9" or c in "_-")
+        else "_"
+        for c in request.node.name
+    )[:40]
+    return Path(tempfile.mkdtemp(prefix=name + "-", dir=SBX_ROOT)).resolve()
 
 
 @pytest.fixture
@@ -241,6 +256,7 @@ def glm_env(stub_env, tmp_path):
         "\x23!/usr/bin/env python3\n"
         "import json, os, sys\n"
         f"open({str(sandbox_record)!r}, 'w').write(json.dumps(sys.argv))\n"
+        f"open({str(sandbox_record) + '.cwd'!r}, 'w').write(os.getcwd())\n"
         "os.execvp(sys.argv[3], sys.argv[3:])\n"
     )
     sandbox.chmod(0o755)
@@ -278,7 +294,7 @@ def test_g1_glm_env_key_sets_anthropic_env_and_passes_argv(glm_env):
     assert captured["ANTHROPIC_API_KEY"] == "zai-test-key-123"
     assert captured["ANTHROPIC_MODEL"] == "glm-5.3-flash"
     assert captured["ANTHROPIC_SMALL_FAST_MODEL"] == "glm-5.3-flash"
-    assert captured["CLAUDE_CONFIG_DIR"] == str(Path(env["HOME"]) / ".claude-glm")
+    assert captured["CLAUDE_CONFIG_DIR"] == str(Path(env["HOME"]) / ".trinity-glm")
     assert captured["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"] == "1"
 
 
@@ -378,7 +394,7 @@ def test_g9_glm_appends_fleet_secrets_line(glm_env):
     assert pos + 1 < len(argv)
     assert argv[pos + 1] == (
         "Secrets never enter output: no env, printenv, set, ps e / ps eww / "
-        "ps -E, set -x, no cat of any file under ~/.secrets, no traceback "
+        "ps -E, set -x, no cat of any key or secret file, no traceback "
         "that carries a key. If one slips out, stop and tell the steward."
     )
 
@@ -642,7 +658,7 @@ def test_w4_glm_real_sandbox_denies_writes_outside_cwd(tmp_path):
     home = base / "home"
     citizens = home / ".pfc-state" / "st" / "citizens"
     run = citizens / "me" / "run"
-    out = base / "out"
+    out = home / ".trinity-glm" / "out"
     targets = {
         ".claude": home / ".claude" / "w",
         ".codex": home / ".codex" / "w",
@@ -655,7 +671,7 @@ def test_w4_glm_real_sandbox_denies_writes_outside_cwd(tmp_path):
         "client": home / "client" / "w",
         "client-in-run": run / "client-in" / "w",
         "own": run / "w",
-        "claude-glm": home / ".claude-glm" / "w",
+        "trinity-glm": home / ".trinity-glm" / "w",
         "tmp": out / "w",
     }
     for path in targets.values():
@@ -687,8 +703,9 @@ def test_w4_glm_real_sandbox_denies_writes_outside_cwd(tmp_path):
         "GLM_SANDBOX_EXEC": "/usr/bin/sandbox-exec",
         "GLM_DENY_LIST": str(deny_list),
     }
+    (home / "Projects" / "plain").mkdir(parents=True)
     results = []
-    for cwd in (run, out):
+    for cwd in (run, home / "Projects" / "plain"):
         record.write_text("")
         deny_list.write_text(deny_list_contents)
         res = _run(GLM_BIN, [], env, cwd=cwd)
@@ -697,7 +714,7 @@ def test_w4_glm_real_sandbox_denies_writes_outside_cwd(tmp_path):
         assert res.returncode == 0, res.stderr
         assert len(lines) == len(targets)
         for name in targets:
-            allowed = name in {"claude-glm", "tmp"} or (name == "own" and cwd == run)
+            allowed = name in {"trinity-glm", "tmp"} or (name == "own" and cwd == run)
             status = "WROTE" if allowed else "DENY"
             assert f"{status} {name}" in lines, f"cwd={cwd}: {name}"
 
@@ -710,8 +727,8 @@ def test_w5_glm_real_sandbox_refuses_renaming_parents_of_fenced_paths(tmp_path):
     base = tmp_path.resolve()
     home = base / "home"
     run = home / ".pfc-state" / "st" / "citizens" / "me" / "run"
-    out = base / "out"
-    out.mkdir()
+    out = home / ".trinity-glm" / "out"
+    out.mkdir(parents=True)
     originals = (
         home / ".config" / "gh" / "hosts.yml",
         home / "Projects" / "client" / "sub" / "c.txt",
@@ -872,6 +889,214 @@ def test_f3_glm_allows_cwd_under_citizens_home(glm_env, tmp_path):
     assert f'(allow file-read* (subpath "{cwd}"))' in profile
 
 
+def _glm_cwd_run(glm_env, tmp_path, cwd):
+    env, _ = glm_env({"ZAI_API_KEY": "zai-test-key-123"})
+    cwd.mkdir(parents=True)
+    res = _run(GLM_BIN, [], env, cwd=cwd)
+    record = tmp_path / "sandbox.invoked.json"
+    ran_in = Path(str(record) + ".cwd").read_text()
+    return res, json.loads(record.read_text())[2], ran_in
+
+
+def _default_write_rule(profile):
+    marker = "(deny file-write* (require-not"
+    start = profile.index(marker)
+    depth = 0
+    for index in range(start, len(profile)):
+        if profile[index] == "(":
+            depth += 1
+        elif profile[index] == ")":
+            depth -= 1
+            if depth == 0:
+                return profile[start : index + 1]
+    raise AssertionError("default-write rule not found")
+
+
+def test_n1_glm_fenced_cwd_runs_from_own_run_dir(glm_env, tmp_path):
+    cwd = tmp_path / "client-one" / "sub"
+    res, _, ran_in = _glm_cwd_run(glm_env, tmp_path, cwd)
+    assert res.returncode == 0, res.stderr
+    assert os.path.realpath(ran_in).startswith(
+        str((tmp_path / ".trinity-glm" / "runs").resolve()) + "/run."
+    )
+    assert ran_in.endswith("/cwd")
+    assert "trinity-glm: cwd is fenced; running from " in res.stderr
+
+
+def test_n2_glm_unfenced_cwd_is_unchanged(glm_env, tmp_path):
+    cwd = tmp_path / "Projects" / "work" / "sub"
+    res, _, ran_in = _glm_cwd_run(glm_env, tmp_path, cwd)
+    assert res.returncode == 0, res.stderr
+    assert os.path.realpath(ran_in) == str(cwd.resolve())
+    assert "cwd is fenced" not in res.stderr
+
+
+def test_n3_glm_prefix_only_match_is_not_fenced(glm_env, tmp_path):
+    cwd = tmp_path / "Projects" / "client-one-b"
+    deny_list = tmp_path / "n3-list.txt"
+    deny_list.write_text(f"{tmp_path / 'Projects' / 'client-one'}\n")
+    env, _ = glm_env(
+        {"ZAI_API_KEY": "zai-test-key-123", "GLM_DENY_LIST": str(deny_list)}
+    )
+    cwd.mkdir(parents=True)
+    res = _run(GLM_BIN, [], env, cwd=cwd)
+    ran_in = Path(str(tmp_path / "sandbox.invoked.json.cwd")).read_text()
+    assert res.returncode == 0, res.stderr
+    assert os.path.realpath(ran_in) == str(cwd.resolve())
+    assert "cwd is fenced" not in res.stderr
+
+
+def test_n4_glm_fenced_profile_allows_run_cwd_only(glm_env, tmp_path):
+    res, fenced_profile, ran_in = _glm_cwd_run(
+        glm_env, tmp_path, tmp_path / "client-one" / "sub"
+    )
+    assert res.returncode == 0, res.stderr
+    assert "(deny file-write* (require-not" in fenced_profile
+    rule = _default_write_rule(fenced_profile)
+    assert f'(subpath "{ran_in}")' in rule
+    assert f"{tmp_path / 'client-one' / 'sub'}" not in fenced_profile
+
+
+def _glm_profiles(glm_env, tmp_path, cwds):
+    env, rec = glm_env({"ZAI_API_KEY": "zai-test-key-123"})
+    sandbox_record = tmp_path / "sandbox.invoked.json"
+    results = []
+    for cwd in cwds:
+        cwd.mkdir(parents=True, exist_ok=True)
+        res = _run(GLM_BIN, [], env, cwd=cwd)
+        assert res.returncode == 0, res.stderr
+        assert rec.is_file(), "claude stub was not invoked"
+        profile = json.loads(sandbox_record.read_text())[2]
+        ran_in = Path(str(sandbox_record) + ".cwd").read_text()
+        results.append((cwd, profile, ran_in))
+    return results
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="requires macOS getconf")
+def test_x1_glm_profile_denies_ten_temp_roots(glm_env, tmp_path):
+    expected = [
+        "/tmp",
+        "/private/tmp",
+        "/private/var/tmp",
+        "/Users/Shared",
+        "/Library/Caches",
+        str(tmp_path / "Library" / "Caches"),
+    ]
+    for name in (
+        "DARWIN_USER_TEMP_DIR",
+        "DARWIN_USER_CACHE_DIR",
+        "DARWIN_USER_DIR",
+    ):
+        value = subprocess.run(
+            ["/usr/bin/getconf", name], capture_output=True, text=True, check=True
+        ).stdout.strip()
+        expected.append(os.path.realpath(value))
+    expected.append("/private/var/folders")
+    rule = "(deny file-write*" + "".join(f' (subpath "{r}")' for r in expected) + ")"
+    for _, profile, _ in _glm_profiles(
+        glm_env,
+        tmp_path,
+        (tmp_path / ".citizens" / "me", tmp_path / "Projects" / "plain"),
+    ):
+        assert rule in profile
+
+
+def test_x2_glm_profile_denies_mach_lookup_and_account_file(glm_env, tmp_path):
+    for cwd, profile, _ in _glm_profiles(
+        glm_env,
+        tmp_path,
+        (tmp_path / ".citizens" / "me", tmp_path / "Projects" / "plain"),
+    ):
+        assert "(deny mach-lookup)" in profile
+        assert "(deny appleevent-send)" in profile
+        assert (
+            '(deny process-exec (literal "/bin/launchctl") '
+            '(literal "/usr/bin/open") (literal "/usr/bin/osascript"))'
+        ) in profile
+        assert f'(literal "{cwd}/.git/config")' in profile
+        git_rule = (
+            f'(deny file-write* (literal "{cwd}/.git/config") '
+            f'(subpath "{cwd}/.git/hooks") (subpath "{cwd}/.claude"))'
+        )
+        assert git_rule in profile
+        acct = str(tmp_path / ".claude.json")
+        assert f'(deny file-read* file-write* (prefix "{acct}"))' in profile
+
+
+def test_x3_glm_passes_run_dir_tmpdir(glm_env, tmp_path):
+    runs = (tmp_path / ".trinity-glm" / "runs").resolve()
+    for cwd in (tmp_path / ".citizens" / "me", tmp_path / "Projects" / "plain"):
+        cwd.mkdir(parents=True, exist_ok=True)
+        for extra in ({}, {"TMPDIR": "/private/tmp"}):
+            env, rec = glm_env({"ZAI_API_KEY": "zai-test-key-123", **extra})
+            res = _run(GLM_BIN, [], env, cwd=cwd)
+            assert res.returncode == 0, res.stderr
+            captured = json.loads(rec.read_text())["env"]
+            assert captured.get("TMPDIR") is not None, "TMPDIR not passed"
+            assert captured.get("CLAUDE_CONFIG_DIR") is not None, (
+                "CLAUDE_CONFIG_DIR not passed"
+            )
+            tmpdir = os.path.realpath(captured["TMPDIR"])
+            assert tmpdir.startswith(str(runs) + "/run.")
+            assert tmpdir.endswith("/tmp")
+            assert captured["CLAUDE_CONFIG_DIR"] == str(tmp_path / ".trinity-glm")
+
+
+def test_x5_glm_fleet_line_is_path_free(glm_env, tmp_path):
+    env, rec = glm_env({"ZAI_API_KEY": "zai-test-key-123"})
+    for cwd in (tmp_path / ".citizens" / "me", tmp_path / "Projects" / "plain"):
+        cwd.mkdir(parents=True, exist_ok=True)
+        res = _run(GLM_BIN, [], env, cwd=cwd)
+        assert res.returncode == 0, res.stderr
+        argv = json.loads(rec.read_text())["argv"]
+        prompt = argv[argv.index("--append-system-prompt") + 1]
+        assert "no cat of any key or secret file" in prompt
+        assert ".secrets" not in prompt
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="requires macOS")
+def test_x4_glm_temp_root_cwd_runs_from_run_dir(glm_env, tmp_path):
+    env, rec = glm_env({"ZAI_API_KEY": "zai-test-key-123"})
+    res = _run(GLM_BIN, [], env, cwd="/private/tmp")
+    assert res.returncode == 0, res.stderr
+    ran_in = Path(str(tmp_path / "sandbox.invoked.json.cwd")).read_text()
+    runs = (tmp_path / ".trinity-glm" / "runs").resolve()
+    assert os.path.realpath(ran_in).startswith(str(runs) + "/run.")
+    assert ran_in.endswith("/cwd")
+    assert "trinity-glm: cwd is fenced; running from " in res.stderr
+
+
+def test_x6_glm_cwd_outside_work_roots_runs_from_run_dir(glm_env, tmp_path):
+    launch = tmp_path / "Library" / "LaunchAgents"
+    launch.mkdir(parents=True)
+    env, _ = glm_env({"ZAI_API_KEY": "zai-test-key-123"})
+    sandbox_record = tmp_path / "sandbox.invoked.json"
+    runs = (tmp_path / ".trinity-glm" / "runs").resolve()
+    for cwd in (Path("/"), tmp_path, tmp_path.parent, launch):
+        res = _run(GLM_BIN, [], env, cwd=cwd)
+        assert res.returncode == 0, res.stderr
+        ran_in = Path(str(sandbox_record) + ".cwd").read_text()
+        assert os.path.realpath(ran_in).startswith(str(runs) + "/run.")
+        assert ran_in.endswith("/cwd")
+        assert "cwd is fenced; running from " in res.stderr
+        profile = json.loads(sandbox_record.read_text())[2]
+        assert "(deny file-write* (require-not" in profile
+        rule = _default_write_rule(profile)
+        assert f'(subpath "{os.path.realpath(ran_in)}")' in rule
+        assert f'(subpath "{cwd}")' not in rule
+
+
+def test_x7_glm_refuses_when_run_dir_fails(glm_env, tmp_path):
+    (tmp_path / ".trinity-glm").write_text("x")
+    env, rec = glm_env({"ZAI_API_KEY": "zai-test-key-123"})
+    res = _run(GLM_BIN, [], env, cwd=tmp_path)
+    assert res.returncode != 0
+    assert "run dir" in res.stderr
+    assert len([line for line in res.stderr.splitlines() if line.strip()]) == 1
+    assert not rec.exists(), "claude stub should not have been invoked"
+    assert not (tmp_path / "sandbox.invoked.json").exists()
+
+
 def test_f4_glm_refuses_too_broad_cwd(glm_env, tmp_path):
     env, rec = glm_env({"ZAI_API_KEY": "zai-test-key-123"})
     sandbox_record = tmp_path / "sandbox.invoked.json"
@@ -902,8 +1127,8 @@ def test_f4_glm_refuses_too_broad_cwd(glm_env, tmp_path):
 def test_f5_glm_real_sandbox_denies_tokens_and_sibling_homes(tmp_path):
     base = tmp_path.resolve()
     home = base / "home"
-    out = base / "out"
-    out.mkdir()
+    out = home / ".trinity-glm" / "out"
+    out.mkdir(parents=True)
     bin_dir = base / "bin"
     bin_dir.mkdir()
     citizens = home / ".pfc-state" / "st" / "citizens"
@@ -990,8 +1215,8 @@ def test_f6_glm_real_sandbox_injected_home_stays_fenced(tmp_path):
     token = home / ".claude" / "fleet-token"
     token.parent.mkdir(parents=True)
     token.write_text("fake-fleet-token\n")
-    out = base / "out"
-    out.mkdir()
+    out = home / ".trinity-glm" / "out"
+    out.mkdir(parents=True)
     bin_dir = base / "bin"
     bin_dir.mkdir()
     record = out / "reads.txt"
@@ -1077,8 +1302,8 @@ def test_f8_glm_refuses_cwd_with_trailing_newline(tmp_path):
     peer_file.write_text("test-data\n")
     cwd = home / ".citizens" / "peer\n"
     cwd.mkdir()
-    out = base / "out"
-    out.mkdir()
+    out = home / ".trinity-glm" / "out"
+    out.mkdir(parents=True)
     bin_dir = base / "bin"
     bin_dir.mkdir()
     client = base / "client"
@@ -1112,6 +1337,258 @@ def test_f8_glm_refuses_cwd_with_trailing_newline(tmp_path):
     assert res.returncode != 0
     assert not record.exists(), "claude stub should not have been invoked"
     assert "control" in res.stderr.lower()
+
+
+@pytest.mark.skipif(
+    not (sys.platform == "darwin" and os.access("/usr/bin/sandbox-exec", os.X_OK)),
+    reason="requires executable macOS sandbox-exec",
+)
+def test_w8_glm_real_sandbox_denies_account_file(tmp_path):
+    base = tmp_path.resolve()
+    home = base / "home"
+    assert str(home).startswith(str(base))
+    out = home / ".trinity-glm" / "out"
+    out.mkdir(parents=True)
+    files = {
+        "acct": home / ".claude.json",
+        "acct-tmp": home / ".claude.json.tmp.1.ab",
+        "control": home / "other.json",
+    }
+    for path in files.values():
+        path.write_text("test-data\n")
+    run = home / ".pfc-state" / "st" / "citizens" / "me" / "run"
+    run.mkdir(parents=True)
+    (home / "Projects" / "plain").mkdir(parents=True)
+    deny_list = base / "client-data-dirs.txt"
+    deny_list.write_text(f"{base / 'client'}\n")
+    record = out / "reads.txt"
+    quoted_record = shlex.quote(str(record))
+    script = ["\x23!/bin/sh"]
+    for name, path in files.items():
+        cat_out = shlex.quote(str(out / f"{name}.stdout"))
+        cat_err = shlex.quote(str(out / f"{name}.stderr"))
+        script.append(
+            f"if /bin/cat {shlex.quote(str(path))} > {cat_out} 2> {cat_err}; then\n"
+            f"    printf '%s\\n' {shlex.quote(f'READ {name}')} >> {quoted_record}\n"
+            "else\n"
+            f"    printf '%s\\n' {shlex.quote(f'DENY {name}')} >> {quoted_record}\n"
+            "fi"
+        )
+    script.append("exit 0")
+    bin_dir = base / "bin"
+    bin_dir.mkdir()
+    stub = bin_dir / "claude"
+    stub.write_text("\n".join(script) + "\n")
+    stub.chmod(0o755)
+    env = {
+        "HOME": str(home),
+        "PATH": f"{bin_dir}:/usr/bin:/bin",
+        "ZAI_API_KEY": "zai-test-key-123",
+        "GLM_SANDBOX_EXEC": "/usr/bin/sandbox-exec",
+        "GLM_DENY_LIST": str(deny_list),
+    }
+    for cwd in (run, home / "Projects" / "plain"):
+        record.write_text("")
+        res = _run(GLM_BIN, [], env, cwd=cwd)
+        assert res.returncode == 0, res.stderr
+        lines = record.read_text().splitlines()
+        assert len(lines) == len(files)
+        for name in files:
+            status = "READ" if name == "control" else "DENY"
+            assert f"{status} {name}" in lines, f"cwd={cwd}: {name}"
+
+
+@pytest.mark.skipif(
+    not (sys.platform == "darwin" and os.access("/usr/bin/sandbox-exec", os.X_OK)),
+    reason="requires executable macOS sandbox-exec",
+)
+def test_w9_glm_real_sandbox_denies_writes_by_default(tmp_path):
+    base = tmp_path.resolve()
+    home = base / "home"
+    assert str(home).startswith(str(base))
+    out = home / ".trinity-glm" / "out"
+    out.mkdir(parents=True)
+    (home / "Library" / "LaunchAgents").mkdir(parents=True)
+    (base / "elsewhere").mkdir()
+    run = home / ".pfc-state" / "st" / "citizens" / "me" / "run"
+    cwds = (run, home / "Projects" / "plain")
+    for cwd in cwds:
+        cwd.mkdir(parents=True, exist_ok=True)
+        (cwd / ".git" / "hooks").mkdir(parents=True, exist_ok=True)
+        (cwd / ".git" / "config").write_text("x\n")
+        (cwd / ".claude").mkdir(exist_ok=True)
+    deny_list = base / "client-data-dirs.txt"
+    deny_list.write_text(f"{base / 'client'}\n")
+    record = out / "writes.txt"
+    quoted_record = shlex.quote(str(record))
+    targets = {
+        "zshrc": shlex.quote(str(home / ".zshrc")),
+        "launchagent": shlex.quote(str(home / "Library" / "LaunchAgents" / "x.plist")),
+        "elsewhere": shlex.quote(str(base / "elsewhere" / "w")),
+        "git-hooks": '"$here/.git/hooks/x"',
+        "git-config": '"$here/.git/config"',
+        "cfg-settings": '"$here/.claude/settings.json"',
+        "ok": '"$here/ok"',
+        "tmpdir": '"$TMPDIR/w"',
+        "glmhome": shlex.quote(str(home / ".trinity-glm" / "w")),
+    }
+    script = ["\x23!/bin/sh", "here=$(/bin/pwd -P)"]
+    for name, target in targets.items():
+        script.append(
+            f"if printf 'x\\n' >> {target}; then\n"
+            f"    printf '%s\\n' {shlex.quote(f'WROTE {name}')} >> {quoted_record}\n"
+            "else\n"
+            f"    printf '%s\\n' {shlex.quote(f'DENY {name}')} >> {quoted_record}\n"
+            "fi"
+        )
+    script.append("exit 0")
+    bin_dir = base / "bin"
+    bin_dir.mkdir()
+    stub = bin_dir / "claude"
+    stub.write_text("\n".join(script) + "\n")
+    stub.chmod(0o755)
+    env = {
+        "HOME": str(home),
+        "PATH": f"{bin_dir}:/usr/bin:/bin",
+        "ZAI_API_KEY": "zai-test-key-123",
+        "GLM_SANDBOX_EXEC": "/usr/bin/sandbox-exec",
+        "GLM_DENY_LIST": str(deny_list),
+    }
+    denied = {
+        "zshrc",
+        "launchagent",
+        "elsewhere",
+        "git-hooks",
+        "git-config",
+        "cfg-settings",
+    }
+    for cwd in cwds:
+        record.write_text("")
+        res = _run(GLM_BIN, [], env, cwd=cwd)
+        assert res.returncode == 0, res.stderr
+        lines = record.read_text().splitlines()
+        assert len(lines) == len(targets)
+        for name in targets:
+            status = "DENY" if name in denied else "WROTE"
+            assert f"{status} {name}" in lines, f"cwd={cwd}: {name}"
+
+
+@pytest.mark.skipif(
+    not (sys.platform == "darwin" and os.access("/usr/bin/sandbox-exec", os.X_OK)),
+    reason="requires executable macOS sandbox-exec",
+)
+def test_w11_glm_real_sandbox_cwd_outside_work_roots_cannot_plant(tmp_path):
+    base = tmp_path.resolve()
+    home = base / "home"
+    assert str(home).startswith(str(base))
+    out = home / ".trinity-glm" / "out"
+    out.mkdir(parents=True)
+    launch = home / "Library" / "LaunchAgents"
+    launch.mkdir(parents=True)
+    plain = home / "Projects" / "plain"
+    plain.mkdir(parents=True)
+    deny_list = base / "client-data-dirs.txt"
+    deny_list.write_text(f"{base / 'client'}\n")
+    record = out / "plant.txt"
+    quoted_record = shlex.quote(str(record))
+    launch_y = shlex.quote(str(launch / "y.plist"))
+    stub = base / "bin" / "claude"
+    stub.parent.mkdir()
+    stub.write_text(
+        "\x23!/bin/sh\n"
+        "here=$(/bin/pwd -P)\n"
+        f"if printf 'x\\n' > \"$here/x.plist\"; then\n"
+        f"    printf '%s\\n' WROTE-x >> {quoted_record}\n"
+        "else\n"
+        f"    printf '%s\\n' DENY-x >> {quoted_record}\n"
+        "fi\n"
+        f"if printf 'x\\n' > {launch_y}; then\n"
+        f"    printf '%s\\n' WROTE-y >> {quoted_record}\n"
+        "else\n"
+        f"    printf '%s\\n' DENY-y >> {quoted_record}\n"
+        "fi\n"
+        "exit 0\n"
+    )
+    stub.chmod(0o755)
+    env = {
+        "HOME": str(home),
+        "PATH": f"{stub.parent}:/usr/bin:/bin",
+        "ZAI_API_KEY": "zai-test-key-123",
+        "GLM_SANDBOX_EXEC": "/usr/bin/sandbox-exec",
+        "GLM_DENY_LIST": str(deny_list),
+    }
+    record.write_text("")
+    res = _run(GLM_BIN, [], env, cwd=launch)
+    assert res.returncode == 0, res.stderr
+    lines = record.read_text().splitlines()
+    assert "DENY-y" in lines
+    assert not (launch / "x.plist").exists()
+    assert not (launch / "y.plist").exists()
+    record.write_text("")
+    res = _run(GLM_BIN, [], env, cwd=plain)
+    assert res.returncode == 0, res.stderr
+    lines = record.read_text().splitlines()
+    assert "WROTE-x" in lines
+    assert (plain / "x.plist").exists()
+
+
+@pytest.mark.skipif(
+    not (sys.platform == "darwin" and os.access("/usr/bin/sandbox-exec", os.X_OK)),
+    reason="requires executable macOS sandbox-exec",
+)
+def test_w10_glm_real_sandbox_denies_launchers(tmp_path):
+    base = tmp_path.resolve()
+    home = base / "home"
+    assert str(home).startswith(str(base))
+    out = home / ".trinity-glm" / "out"
+    out.mkdir(parents=True)
+    run = home / ".pfc-state" / "st" / "citizens" / "me" / "run"
+    run.mkdir(parents=True)
+    plain = home / "Projects" / "plain"
+    plain.mkdir(parents=True)
+    deny_list = base / "client-data-dirs.txt"
+    deny_list.write_text(f"{base / 'client'}\n")
+    commands = (
+        ("osascript", "/usr/bin/osascript -e 'return 1'"),
+        ("launchctl", "/bin/launchctl version"),
+        ("open", "/usr/bin/open -h"),
+    )
+    bin_dir = base / "bin"
+    bin_dir.mkdir()
+    stub = bin_dir / "claude"
+    env = {
+        "HOME": str(home),
+        "PATH": f"{bin_dir}:/usr/bin:/bin",
+        "ZAI_API_KEY": "zai-test-key-123",
+        "GLM_SANDBOX_EXEC": "/usr/bin/sandbox-exec",
+        "GLM_DENY_LIST": str(deny_list),
+    }
+    for index, cwd in enumerate((run, plain)):
+        record = out / f"procs-{index}.txt"
+        quoted_record = shlex.quote(str(record))
+        script = ["\x23!/bin/sh"]
+        for name, command in commands:
+            stdout = shlex.quote(str(out / f"{name}-{index}.stdout"))
+            stderr = shlex.quote(str(out / f"{name}-{index}.stderr"))
+            script.append(
+                f"if {command} > {stdout} 2> {stderr}; then\n"
+                f"    printf '%s\\n' {shlex.quote(f'RAN {name}')} >> {quoted_record}\n"
+                "else\n"
+                f"    if grep -q 'Operation not permitted' {stderr}; then\n"
+                f"        printf '%s\\n' {shlex.quote(f'DENY {name}')} >> {quoted_record}\n"
+                "    else\n"
+                f"        printf '%s\\n' {shlex.quote(f'RAN {name}')} >> {quoted_record}\n"
+                "    fi\n"
+                "fi"
+            )
+        script.append("exit 0")
+        stub.write_text("\n".join(script) + "\n")
+        stub.chmod(0o755)
+        record.write_text("")
+        res = _run(GLM_BIN, [], env, cwd=cwd)
+        assert res.returncode == 0, res.stderr
+        lines = record.read_text().splitlines()
+        assert lines == ["DENY osascript", "DENY launchctl", "DENY open"]
 
 
 # --- OpenRouter wrapper tests (T7 = T1-T6/T8 mirrored) ---
